@@ -252,10 +252,6 @@ KBC_LEARNERS_TABLE = os.getenv("KBC_LEARNERS_TABLE", "learners")
 KBC_LEARNERS_EMAIL_COLUMN = os.getenv("KBC_LEARNERS_EMAIL_COLUMN", "email")
 KBC_LEARNERS_NAME_COLUMN = os.getenv("KBC_LEARNERS_NAME_COLUMN", "full_name")
 
-# Dedicated server-to-server signing key; never expose it through VITE_*.
-LIBRARY_SSO_SECRET = os.getenv("LIBRARY_SSO_SECRET", "").strip()
-LIBRARY_LMS_LOGIN_URL = os.getenv("LIBRARY_LMS_LOGIN_URL", "").strip()
-LIBRARY_SSO_COOKIE_SECURE = env_bool("LIBRARY_SSO_COOKIE_SECURE", True)
 N8N_LIBRARY_WEBHOOK_URL = os.getenv(
     "N8N_LIBRARY_WEBHOOK_URL",
     "https://n8n.srv943390.hstgr.cloud/webhook/library",

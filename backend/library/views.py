@@ -1,3 +1,4 @@
+from django.contrib.auth import login as django_login, logout as django_logout
 import json
 from urllib.parse import quote
 
@@ -983,6 +984,7 @@ class SupportMessageViewSet(viewsets.ModelViewSet):
         return Response(serializer.data)
 
 class AdminLoginView(APIView):
+    authentication_classes = []
     permission_classes = [AllowAny]
 
     def post(self, request):
@@ -997,6 +999,7 @@ class AdminLoginView(APIView):
 
 
 class StudentLoginView(APIView):
+    authentication_classes = []
     permission_classes = [AllowAny]
 
     def post(self, request):
@@ -1116,4 +1119,24 @@ class AdminLogoutView(APIView):
 
     def post(self, request):
         Token.objects.filter(user=request.user).delete()
+        django_logout(request)
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class DjangoAdminSessionView(APIView):
+    authentication_classes = [TokenAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        user = request.user
+
+        if not (user.is_active and user.is_staff):
+            return Response(
+                {"detail": "This account does not have Django admin access."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        django_login(request, user, backend="django.contrib.auth.backends.ModelBackend")
+        response = Response({"detail": "Django admin session created."})
+        response["Cache-Control"] = "no-store"
+        return response

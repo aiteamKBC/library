@@ -114,6 +114,16 @@ class LearnerDirectoryLoginTests(TestCase):
         self.assertEqual(user.get_full_name(), "New Learner")
         self.assertEqual(ensure_user_profile(user).role, "student")
 
+    def test_django_session_does_not_block_student_login_with_missing_csrf_token(self):
+        admin = get_user_model().objects.create_user("admin", password="synthetic-password", is_staff=True)
+        client = APIClient(enforce_csrf_checks=True)
+        client.force_login(admin)
+
+        response = client.post("/api/auth/student-login/", {"email": "learner@example.test"}, format="json")
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["user"]["email"], "learner@example.test")
+
     def test_existing_account_and_loan_identity_are_preserved(self):
         user = get_user_model().objects.create_user("existing", email="learner@example.test", first_name="Old")
         category = Category.objects.create(name="Synthetic", slug="synthetic")

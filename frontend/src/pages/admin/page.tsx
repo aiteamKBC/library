@@ -263,6 +263,52 @@ export default function AdminPage() {
               )}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={async () => {
+              const token = localStorage.getItem("kbc_auth_token");
+
+              if (!token) {
+                window.alert("Please sign in to the library admin first.");
+                return;
+              }
+
+              const adminTab = window.open("about:blank", "_blank");
+              if (adminTab) adminTab.opener = null;
+
+              try {
+                const response = await fetch("/api/auth/django-admin-session/", {
+                  method: "POST",
+                  credentials: "same-origin",
+                  headers: { Authorization: `Token ${token}` },
+                });
+
+                if (!response.ok) {
+                  throw new Error(
+                    response.status === 403
+                      ? "Your account does not have Django admin access."
+                      : response.status === 401
+                        ? "Your session has expired. Please sign in again."
+                        : "Could not open Django admin. Please try again.",
+                  );
+                }
+
+                const adminUrl = new URL("/admin/", window.location.origin).href;
+                if (adminTab && !adminTab.closed) {
+                  adminTab.location.replace(adminUrl);
+                } else {
+                  window.location.assign(adminUrl);
+                }
+              } catch (error) {
+                if (adminTab && !adminTab.closed) adminTab.close();
+                window.alert(error instanceof Error ? error.message : "Could not connect.");
+              }
+            }}
+            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-white/50 hover:bg-white/6 hover:text-white/80 transition-all cursor-pointer text-left"
+          >
+            <i className="ri-external-link-line text-base flex-none" />
+            Django Admin
+          </button>
         </nav>
 
         {/* Bottom */}
