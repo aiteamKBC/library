@@ -304,10 +304,10 @@ export default function AdminPage() {
                 window.alert(error instanceof Error ? error.message : "Could not connect.");
               }
             }}
-            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-white/50 hover:bg-white/6 hover:text-white/80 transition-all cursor-pointer text-left"
+            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-white/70 hover:bg-white/10 hover:text-white transition-colors"
           >
-            <i className="ri-external-link-line text-base flex-none" />
-            Django Admin
+            <i className="ri-external-link-line text-base" aria-hidden="true" />
+            <span>Django Administration</span>
           </button>
         </nav>
 
