@@ -42,6 +42,8 @@ interface AdminDataContextValue {
   deleteRequest: (id: string) => Promise<void>;
   addLoan: (loan: Partial<Loan>) => Promise<Loan>;
   approveLoan: (id: string, deliveryDays: number) => Promise<Loan>;
+  setLoanAdminReminder: (id: string, reminderDate: string, deliveryDays?: number) => Promise<Loan>;
+  removeLoanAdminReminder: (id: string) => Promise<Loan>;
   updateLoan: (id: string, updates: Partial<Loan>, options?: { returnEvidenceFile?: File | null }) => Promise<void>;
   deleteLoan: (id: string) => Promise<void>;
   bulkDeleteLoans: (ids: string[]) => Promise<void>;
@@ -186,6 +188,18 @@ export function AdminDataProvider({ children }: { children: ReactNode }) {
     return approved;
   }, [reloadLoansAndResources]);
 
+  const setLoanAdminReminder = useCallback(async (id: string, reminderDate: string, deliveryDays?: number) => {
+    const updated = await api.setLoanAdminReminder(id, reminderDate, deliveryDays);
+    setLoans((prev) => prev.map((loan) => (loan.id === id ? updated : loan)));
+    return updated;
+  }, []);
+
+  const removeLoanAdminReminder = useCallback(async (id: string) => {
+    const updated = await api.removeLoanAdminReminder(id);
+    setLoans((prev) => prev.map((loan) => (loan.id === id ? updated : loan)));
+    return updated;
+  }, []);
+
   const updateLoan = useCallback(async (id: string, updates: Partial<Loan>, options?: { returnEvidenceFile?: File | null }) => {
     const updated = await api.updateLoan(id, updates, options);
     const requiresLoanRefresh = updates.status === "returned";
@@ -258,6 +272,8 @@ export function AdminDataProvider({ children }: { children: ReactNode }) {
     deleteRequest,
     addLoan,
     approveLoan,
+    setLoanAdminReminder,
+    removeLoanAdminReminder,
     updateLoan,
     deleteLoan,
     bulkDeleteLoans,
@@ -269,6 +285,8 @@ export function AdminDataProvider({ children }: { children: ReactNode }) {
     addLoan,
     addRequest,
     approveLoan,
+    setLoanAdminReminder,
+    removeLoanAdminReminder,
     adminLoading,
     adminLoaded,
     categories,

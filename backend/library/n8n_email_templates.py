@@ -31,18 +31,28 @@ def render_n8n_email(message):
     payload = message.payload
     context = {key: payload.get(key) for key in (
         "student_name", "book_title", "loan_id", "copy_number", "borrower_email",
-        "borrower_phone", "requested_from", "due_date", "feedback_url",
+        "borrower_phone", "requested_from", "due_date", "expected_delivery_date", "feedback_url",
     )}
     if context["due_date"]:
         context["due_date_display"] = date.fromisoformat(context["due_date"]).strftime("%d %b %Y")
+    if context["expected_delivery_date"]:
+        context["expected_delivery_date_display"] = date.fromisoformat(context["expected_delivery_date"]).strftime("%d %b %Y")
     if message.template_key == "loan_returned.student":
         url = context["feedback_url"] or ""
         parsed = urlsplit(url)
         if parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.username or parsed.password:
             raise ValidationError("Invalid library email link.")
+        from .email_templates import load_return_evidence, return_condition_context
+        evidence = load_return_evidence(message)
+        message._return_evidence = evidence
+        context.update(return_condition_context(payload, evidence))
     reference = TEMPLATES[message.template_key]
     # Subjects are plain text; HTML is escaped separately by the Django loader.
     subject = Template(reference["subject"]).render(Context(context, autoescape=False, use_l10n=False))
     if not subject or "\r" in subject or "\n" in subject:
         raise ValidationError("Invalid email subject.")
+    if message.template_key == "borrow_confirmed.student":
+        from .email_templates import confirmation_context
+        context.update(confirmation_context(payload))
+        context["heading"] = "Your borrowing is confirmed"
     return subject, render_to_string("library/emails/n8n/" + reference["file"], context)

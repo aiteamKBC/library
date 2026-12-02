@@ -10,6 +10,7 @@ from django.db import connection, transaction
 from django.db.models import Max
 from django.utils import timezone
 
+from .admin_reminders import reminder_is_current
 from .email_events import identity, saved_zone, availability_eligible, DEADLINE_EVENTS, deadline_event_is_current
 from .email_models import EmailOutbox, EmailAttempt
 from .email_policy import owns_event, require_worker, require_live_delivery, recipient_rejection, email_provider
@@ -52,6 +53,8 @@ def eligibility(row, loan, now):
         return "cancelled", "notify_request_converted"
     if row.event_type in DEADLINE_EVENTS and not deadline_event_is_current(row, loan):
         return "cancelled", "stale_loan_deadline"
+    if row.event_type == "start_date_reminder" and not reminder_is_current(row, loan):
+        return "cancelled", "stale_admin_reminder"
     if not owns_event(row.event_type):
         return "blocked", "n8n_handoff_required"
     rejection = recipient_rejection(row.recipient_email, message=row)
@@ -210,7 +213,8 @@ class EmailWorker:
                              "gmail_auth_rejected", "gmail_auth_unavailable", "gmail_reauthorization_required",
                              "gmail_scope_missing", "gmail_token_rejected", "gmail_rate_limited",
                              "gmail_temporary_rejection", "gmail_permanent_rejection", "gmail_submission_unknown",
-                             "submission_result_unknown", "submission_lease_expired"}
+                             "submission_result_unknown", "submission_lease_expired",
+                             "return_evidence_unavailable"}
             code = result.code if result.code in allowed_codes else "submission_result_unknown"
             attempt.result, attempt.finished_at = result.outcome, finished
             attempt.http_status, attempt.provider_request_id = result.http_status, result.request_id

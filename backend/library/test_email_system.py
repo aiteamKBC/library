@@ -20,7 +20,7 @@ from .email_events import (emit_loan, enqueue_manual, record_loan_change, record
 from .email_models import EmailOutbox, EmailAttempt
 from .email_policy import EVENTS, routes_to_django
 from .email_scheduler import schedule_reminders
-from .email_templates import COPY, render_email
+from .email_templates import COPY, render_email, return_evidence_attachment
 from .email_worker import EmailWorker, retry_message
 from .graph_client import GraphClient, GraphResult, retry_after_seconds
 from .models import BookCopy, BookRequest, Category, Loan, Resource, UserProfile
@@ -180,11 +180,67 @@ class EmailSystemTests(TestCase):
         self.loan.return_condition = "good"
         self.loan.save()
         self.assertIn("/feedback?token=", self.loan.email_messages.get(event_type="loan_returned").payload["feedback_url"])
-        self.assertEqual(waiting.email_messages.filter(event_type="book_now_available").count(), 1)
-        # The first shelf copy is covered by the pending borrow request.
-        self.assertFalse(notify.email_messages.filter(event_type="notify_available").exists())
+        # Waiting borrow requests get no availability email; the team handles the queue.
+        self.assertFalse(EmailOutbox.objects.filter(event_type="book_now_available").exists())
+        self.assertFalse(waiting.email_messages.filter(event_type__in=("book_now_available", "notify_available")).exists())
+        # The Notify registration is emailed as soon as the copy is back on the shelf.
+        self.assertEqual(notify.email_messages.filter(event_type="notify_available").count(), 1)
         BookCopy.objects.create(resource=self.resource, accession_number="MAIL-SPARE")
         self.assertEqual(notify.email_messages.filter(event_type="notify_available").count(), 1)
+
+    def test_return_email_shows_condition_but_not_internal_notes(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        self.confirm()
+        self.loan.status, self.loan.returned_at = "returned", NOW + timedelta(days=1)
+        self.loan.return_condition = "damaged"
+        self.loan.return_condition_notes = "PRIVATE CONDITION"
+        self.loan.return_evidence = SimpleUploadedFile("proof.pdf", b"%PDF-1.4", content_type="application/pdf")
+        self.loan.save()
+        row = self.loan.email_messages.get(event_type="loan_returned", recipient_role="student")
+        self.assertEqual(row.payload["return_condition"], "damaged")
+        self.assertNotIn("PRIVATE", json.dumps(row.payload))
+
+        def render(version):
+            message = EmailOutbox.objects.get(pk=row.pk)
+            message.template_version = version
+            return message, render_email(message)[1]
+
+        for version in (1, 2):
+            with self.subTest(version=version, evidence="pdf"):
+                message, html = render(version)
+                self.assertIn("Damaged", html)
+                self.assertIn("may contact you", html)
+                self.assertNotIn("PRIVATE", html)
+                self.assertIn("attached PDF" if version == 1 else "PDF", html)
+                self.assertNotIn("cid:", html)
+                filename, maintype, subtype, data = return_evidence_attachment(message)
+                self.assertTrue(filename.endswith(".pdf"))
+                self.assertEqual((maintype, subtype, data), ("application", "pdf", b"%PDF-1.4"))
+                if version == 1:
+                    for hidden in ("Requested", "Confirmed", "Return date", "Status"):
+                        self.assertNotIn(hidden, html)
+
+        # The admin replaces the file with a photo: the latest saved file is used.
+        self.loan.return_evidence = SimpleUploadedFile("photo.png", b"PNG synthetic", content_type="image/png")
+        self.loan.save(update_fields={"return_evidence"})
+        for version in (1, 2):
+            with self.subTest(version=version, evidence="image"):
+                message, html = render(version)
+                self.assertIn('src="cid:return-evidence@kbc-library"', html)
+                self.assertIn("Photo taken by the library team", html)
+                self.assertEqual(return_evidence_attachment(message)[1:3], ("image", "png"))
+
+        # The file is gone: the email is still sent, just without the evidence section.
+        self.loan.return_evidence.storage.delete(self.loan.return_evidence.name)
+        for version in (1, 2):
+            with self.subTest(version=version, evidence="missing"):
+                message, html = render(version)
+                self.assertIn("Damaged", html)
+                self.assertNotIn("cid:", html)
+                self.assertNotIn("Photo taken", html)
+                self.assertNotIn("attached PDF", html)
+                self.assertIsNone(return_evidence_attachment(message))
+        self.assertEqual(self.loan.email_messages.filter(event_type="loan_returned", recipient_role="student").count(), 1)
 
     def test_transaction_rollback_removes_source_and_outbox(self):
         before = EmailOutbox.objects.count()
@@ -289,7 +345,12 @@ class EmailSystemTests(TestCase):
                 row.payload.update(due_date="1999-12-31", manual_subject="Manual", manual_message="<script>X</script>")
                 subject, html = render_email(row)
                 self.assertNotIn("<script>", html)
-                self.assertIn("31 Dec 1999", html)
+                if template in ("loan_returned.student", "loan_cancelled.student",
+                                "notify_registered.student", "notify_available.student"):
+                    # These emails intentionally show no loan dates.
+                    self.assertNotIn("31 Dec 1999", html)
+                else:
+                    self.assertIn("31 Dec 1999", html)
                 self.assertNotIn("{{", html)
                 self.assertTrue(subject)
 

@@ -32,6 +32,34 @@
                 </tr>
               </table>
 
+              {% if return_condition_label %}
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 24px 0;background:{% if return_condition == "good" or return_condition == "worn" %}#eefaf3{% else %}#fff6ed{% endif %};border:1px solid {% if return_condition == "good" or return_condition == "worn" %}#cdebd9{% else %}#f5d9bd{% endif %};border-radius:10px;">
+                <tr>
+                  <td style="padding:18px 20px;">
+                    <div style="font-size:13px;line-height:18px;color:#7a6a96;margin-bottom:6px;">Book Condition</div>
+                    <div style="font-size:17px;line-height:24px;font-weight:bold;color:{% if return_condition == "good" or return_condition == "worn" %}#1f7a4d{% else %}#b45309{% endif %};margin-bottom:6px;">
+                      {{ return_condition_label }}
+                    </div>
+                    <div style="font-size:14px;line-height:22px;color:#444444;">
+                      {{ return_condition_message }}
+                    </div>
+                    {% if has_return_evidence %}
+                    {% if return_evidence_kind == "image" %}
+                    <img src="cid:{{ return_evidence_cid }}" alt="Photo of the returned copy" width="520" style="display:block;width:100%;max-width:520px;height:auto;margin-top:14px;border:1px solid #e6ddf3;border-radius:8px;">
+                    <div style="font-size:12px;line-height:18px;color:#6b6280;margin-top:6px;">
+                      Photo taken by the library team when the book was returned.
+                    </div>
+                    {% else %}
+                    <div style="font-size:13px;line-height:20px;color:#666666;margin-top:8px;">
+                      {% if return_evidence_kind == "pdf" %}A PDF{% else %}A photo{% endif %} of the returned copy is attached to this email.
+                    </div>
+                    {% endif %}
+                    {% endif %}
+                  </td>
+                </tr>
+              </table>
+              {% endif %}
+
               <p style="margin:0 0 16px 0;font-size:15px;line-height:24px;color:#444444;">
                 We hope it was a worthwhile read.
               </p>

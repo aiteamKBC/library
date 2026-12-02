@@ -42,10 +42,27 @@ function isValidDeliveryDays(value: string) {
   return value.trim() !== "" && Number.isInteger(Number(value)) && Number(value) >= 0 && Number(value) <= 32767;
 }
 
-function ReturnDatePreview({ loan, deliveryDays, label = "Return due:" }: {
+function isoAddDays(iso: string, days: number) {
+  const [year, month, day] = iso.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
+}
+
+function isoDaysBetween(from: string, to: string) {
+  const [fy, fm, fd] = from.split("-").map(Number);
+  const [ty, tm, td] = to.split("-").map(Number);
+  return Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd)) / 86_400_000);
+}
+
+function pluralDays(count: number) {
+  return `${count} ${count === 1 ? "day" : "days"}`;
+}
+
+function ReturnDatePreview({ loan, deliveryDays, label = "Return due:", warnBefore }: {
   loan: Loan; deliveryDays: string; label?: string;
+  /** Requested start date: warn when the book would arrive before it. */
+  warnBefore?: string | null;
 }) {
-  const [result, setResult] = useState<{ key: string; text: string; error?: boolean } | null>(null);
+  const [result, setResult] = useState<{ key: string; text: string; error?: boolean; expectedDeliveryDate?: string } | null>(null);
   const key = `${loan.id}:${deliveryDays}:${loan.dueDate}:${loan.status}:${loan.approvedAt}:${loan.borrowedAt}`;
   const valid = isValidDeliveryDays(deliveryDays);
   useEffect(() => {
@@ -53,16 +70,275 @@ function ReturnDatePreview({ loan, deliveryDays, label = "Return due:" }: {
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void api.previewLoanReturnDate(loan.id, Number(deliveryDays)).then(
-        (value) => { if (!cancelled) setResult({ key, text: formatDate(value.dueDate) }); },
+        (value) => {
+          if (!cancelled) setResult({ key, text: formatDate(value.dueDate), expectedDeliveryDate: value.expectedDeliveryDate });
+        },
         (error: unknown) => { if (!cancelled) setResult({ key, text: formatApiError(error instanceof Error ? error.message : "Preview unavailable."), error: true }); },
       );
     }, 250);
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [key, valid, loan.id, deliveryDays]);
   const current = result?.key === key ? result : null;
-  return <p aria-live="polite" className={`text-[11px] ${current?.error ? "text-red-600" : "text-[#442F73]"}`}>
-    {label} {valid ? current?.text ?? "Calculating…" : "-"}
-  </p>;
+  const arrival = valid && current && !current.error ? current.expectedDeliveryDate : undefined;
+  const tooEarly = !!(arrival && warnBefore && arrival < warnBefore);
+  return (
+    <>
+      <p aria-live="polite" className={`text-[11px] ${current?.error ? "text-red-600" : "text-[#442F73]"}`}>
+        {label} {valid ? current?.text ?? "Calculating…" : "-"}
+      </p>
+      {tooEarly && arrival && warnBefore && (
+        <div role="alert" className="mt-2 max-w-2xl rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs leading-relaxed text-red-700">
+          <i className="ri-error-warning-line mr-1" />
+          <span className="font-semibold">Too early:</span> with {pluralDays(Number(deliveryDays))} of delivery the book will arrive on{" "}
+          <span className="font-semibold">{formatDate(arrival)}</span>, {pluralDays(isoDaysBetween(arrival, warnBefore))} before the requested start date (
+          <span className="font-semibold">{formatDate(warnBefore)}</span>).
+        </div>
+      )}
+    </>
+  );
+}
+
+// ─── Admin reminder ("Notify me") ────────────────────────────────────────────
+// The reminder email reaches the library team at 09:00 London time on the chosen day.
+
+const REMINDER_TIME_ZONE = "Europe/London";
+const REMINDER_HOUR = 9;
+const WEEKDAYS = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+
+function earliestReminderDate(now = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: REMINDER_TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23",
+  }).formatToParts(now);
+  const part = (type: string) => parts.find((item) => item.type === type)?.value ?? "";
+  const today = `${part("year")}-${part("month")}-${part("day")}`;
+  return Number(part("hour")) < REMINDER_HOUR ? today : isoAddDays(today, 1);
+}
+
+function formatReminder(day: string) {
+  return `${formatDate(day)}, 09:00 (London time)`;
+}
+
+/** Last allowed reminder day: start date minus delivery days, or null (no limit) without a start date. */
+function latestReminderDate(requestedFrom: string | null | undefined, deliveryDays: string, savedDays = 0) {
+  if (!requestedFrom) return null;
+  const days = isValidDeliveryDays(deliveryDays) ? Number(deliveryDays) : savedDays;
+  return isoAddDays(requestedFrom, -days);
+}
+
+function reminderProblem(loan: Loan, deliveryDays: string) {
+  const day = loan.adminReminderDate;
+  if (!day) return null;
+  const latest = latestReminderDate(loan.requestedFrom, deliveryDays, loan.deliveryDays ?? 0);
+  if (latest && day > latest) {
+    return `The reminder day is after the last allowed day (${formatDate(latest)}). Choose a new reminder day.`;
+  }
+  return null;
+}
+
+function NotifyMeButton({ loan, deliveryDays, onOpen }: { loan: Loan; deliveryDays: string; onOpen: () => void }) {
+  const problem = reminderProblem(loan, deliveryDays);
+  return (
+    // Same column width and fixed height (h-9) as Confirm Borrow.
+    <div className="flex w-full flex-col items-stretch gap-1">
+      <button
+        type="button"
+        onClick={onOpen}
+        title="Email me a reminder to confirm this request"
+        className="flex h-9 w-full items-center justify-center gap-1.5 px-4 rounded-xl border border-[#442F73]/20 bg-[#442F73]/10 text-xs font-semibold text-[#442F73] shadow-sm transition-colors hover:bg-[#442F73]/15 hover:border-[#442F73]/30 cursor-pointer whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        <i className="ri-notification-3-fill text-sm leading-4 text-amber-400" />
+        Notify me
+      </button>
+      {loan.adminReminderDate && (
+        // w-0 + min-w-full: wraps inside the column instead of widening it.
+        <p className={`w-0 min-w-full text-center text-[11px] ${problem ? "text-red-600" : "text-emerald-700"}`}>
+          Reminder set for {formatReminder(loan.adminReminderDate)}
+        </p>
+      )}
+      {problem && (
+        <p role="alert" className="w-0 min-w-full text-center text-[11px] font-semibold text-red-600">{problem}</p>
+      )}
+    </div>
+  );
+}
+
+function ReminderModal({ loan, deliveryDays, onClose, onSave, onRemove }: {
+  loan: Loan;
+  deliveryDays: string;
+  onClose: () => void;
+  onSave: (reminderDate: string) => Promise<void>;
+  onRemove: () => Promise<void>;
+}) {
+  const start = loan.requestedFrom ?? "";
+  const earliest = earliestReminderDate();
+  const latest = latestReminderDate(loan.requestedFrom, deliveryDays, loan.deliveryDays ?? 0);
+  const noValidDay = latest !== null && latest < earliest;
+  const clamp = (day: string) => (day < earliest ? earliest : latest && day > latest ? latest : day);
+  const initial = clamp(loan.adminReminderDate ?? latest ?? earliest);
+  const [selected, setSelected] = useState(initial);
+  const [month, setMonth] = useState(initial.slice(0, 7));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [year, monthIndex] = month.split("-").map(Number);
+  const firstWeekday = (new Date(Date.UTC(year, monthIndex - 1, 1)).getUTCDay() + 6) % 7;
+  const daysInMonth = new Date(Date.UTC(year, monthIndex, 0)).getUTCDate();
+  const monthLabel = new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: "UTC" })
+    .format(new Date(Date.UTC(year, monthIndex - 1, 1)));
+  const shiftMonth = (delta: number) => new Date(Date.UTC(year, monthIndex - 1 + delta, 1)).toISOString().slice(0, 7);
+  const previousMonth = shiftMonth(-1);
+  const nextMonth = shiftMonth(1);
+
+  const run = async (action: () => Promise<void>, fallback: string) => {
+    setSaving(true);
+    setError(null);
+    try {
+      await action();
+      onClose();
+    } catch (err) {
+      setError(formatApiError(err instanceof Error ? err.message : fallback));
+    } finally {
+      setSaving(false);
+    }
+  };
+  const save = () => run(() => onSave(selected), "We could not set this reminder.");
+  const remove = () => run(onRemove, "We could not remove this reminder.");
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+      <div role="dialog" aria-modal="true" aria-labelledby="reminder-title" className="w-full max-w-md rounded-2xl bg-white shadow-2xl">
+        <div className="flex items-start justify-between gap-4 border-b border-gray-100 px-6 py-5">
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#442F73]">Reminder</p>
+            <h3 id="reminder-title" className="mt-1 text-lg font-bold text-gray-900" style={{ fontFamily: "'Playfair Display', serif" }}>
+              Remind me about this request
+            </h3>
+            <p className="mt-1 text-sm text-gray-500">{loan.bookTitle} • {loan.borrowerName || "Unknown"}</p>
+          </div>
+          <button
+            onClick={onClose}
+            disabled={saving}
+            aria-label="Close"
+            className="flex h-9 w-9 items-center justify-center rounded-xl text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <i className="ri-close-line text-lg" />
+          </button>
+        </div>
+
+        <div className="space-y-4 px-6 py-5">
+          <p className="rounded-xl bg-[#442F73]/5 px-3 py-2 text-xs text-gray-700">
+            Requested start date: <span className="font-semibold">{start ? formatDate(start) : "Not set"}</span>
+            {latest && <> · Last reminder day: <span className="font-semibold">{formatDate(latest)}</span></>}
+          </p>
+          {noValidDay ? (
+            <p role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+              No reminder day is available: the start date minus the delivery days ({formatDate(latest)}) has already passed.
+            </p>
+          ) : (
+          <div>
+            <p className="mb-2 text-xs font-semibold text-gray-600">Pick the day you want the reminder email</p>
+            <div className="rounded-xl border border-gray-200 p-3">
+              <div className="mb-2 flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => setMonth(previousMonth)}
+                  disabled={previousMonth < earliest.slice(0, 7)}
+                  aria-label="Previous month"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <i className="ri-arrow-left-s-line text-lg" />
+                </button>
+                <span className="text-sm font-semibold text-gray-900">{monthLabel}</span>
+                <button
+                  type="button"
+                  onClick={() => setMonth(nextMonth)}
+                  disabled={latest !== null && nextMonth > latest.slice(0, 7)}
+                  aria-label="Next month"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <i className="ri-arrow-right-s-line text-lg" />
+                </button>
+              </div>
+              <div className="grid grid-cols-7 gap-1 text-center">
+                {WEEKDAYS.map((weekday) => (
+                  <span key={weekday} className="py-1 text-[11px] font-semibold text-gray-400">{weekday}</span>
+                ))}
+                {Array.from({ length: firstWeekday }, (_, index) => <span key={`blank-${index}`} />)}
+                {Array.from({ length: daysInMonth }, (_, index) => {
+                  const day = `${month}-${String(index + 1).padStart(2, "0")}`;
+                  const allowed = day >= earliest && (latest === null || day <= latest);
+                  const isSelected = day === selected;
+                  const isStart = day === start;
+                  return (
+                    <button
+                      key={day}
+                      type="button"
+                      disabled={!allowed}
+                      onClick={() => setSelected(day)}
+                      aria-pressed={isSelected}
+                      className={`rounded-lg py-1.5 text-sm transition-colors ${
+                        isSelected
+                          ? "bg-[#442F73] font-bold text-white"
+                          : isStart
+                            ? "border-[1.5px] border-dashed border-emerald-600 font-semibold text-emerald-700 hover:bg-emerald-50 cursor-pointer"
+                            : allowed
+                              ? "text-gray-900 hover:bg-[#442F73]/10 cursor-pointer"
+                              : "text-gray-300 cursor-not-allowed"
+                      }`}
+                    >
+                      {index + 1}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="mt-2 flex gap-4 text-[11px] text-gray-500">
+                <span className="flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-sm bg-[#442F73]" /> Reminder day</span>
+                <span className="flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-sm border border-dashed border-emerald-600" /> Student start date</span>
+              </div>
+            </div>
+          </div>
+          )}
+          {!noValidDay && (
+            <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
+              <i className="ri-mail-line mr-1" />
+              Reminder email: <span className="font-semibold">{formatReminder(selected)}</span>
+            </p>
+          )}
+          {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
+        </div>
+
+        <div className="flex justify-end gap-3 border-t border-gray-100 px-6 py-4">
+          {loan.adminReminderDate && (
+            <button
+              type="button"
+              onClick={() => void remove()}
+              disabled={saving}
+              className="mr-auto rounded-xl px-3 py-2 text-sm font-semibold text-red-600 hover:bg-red-50 cursor-pointer disabled:opacity-50"
+            >
+              Remove reminder
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={saving}
+            className="rounded-xl border border-gray-200 px-4 py-2 text-sm font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer disabled:opacity-50"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={() => void save()}
+            disabled={saving || noValidDay}
+            className="flex items-center gap-2 rounded-xl bg-[#442F73] px-4 py-2 text-sm font-semibold text-white hover:bg-[#241453] cursor-pointer disabled:opacity-60"
+          >
+            {saving ? <i className="ri-loader-4-line animate-spin" /> : <i className="ri-notification-3-line" />}
+            Set reminder
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function flattenStructuredError(value: unknown): string | null {
@@ -139,13 +415,117 @@ interface DateEdit {
   dueDate: string;
 }
 
+// Return conditions the library team should know about before confirming a new borrow.
+const RETURN_ISSUE_STYLES: Partial<Record<NonNullable<Loan["returnCondition"]>, { label: string; className: string }>> = {
+  damaged: { label: "Damaged", className: "bg-red-100 text-red-700" },
+  torn: { label: "Needs Repair", className: "bg-orange-100 text-orange-700" },
+};
+
+function isSameBorrower(a: Loan, b: Loan) {
+  if (a.borrowerId != null && a.borrowerId === b.borrowerId) return true;
+  const emailA = (a.borrowerEmail ?? "").trim().toLowerCase();
+  const emailB = (b.borrowerEmail ?? "").trim().toLowerCase();
+  return emailA !== "" && emailA === emailB;
+}
+
+function PreviousReturnIssues({ issues }: { issues: Loan[] }) {
+  if (issues.length === 0) return null;
+  return (
+    <div className="mt-2.5 ml-12 max-w-xl rounded-xl border border-orange-200 bg-orange-50 px-3 py-2.5">
+      <p className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-amber-700">
+        <i className="ri-error-warning-line" />
+        {issues.length === 1
+          ? `Previously borrowed a book and returned it as ${RETURN_ISSUE_STYLES[issues[0].returnCondition!]!.label}`
+          : "Previously borrowed books and returned them as:"}
+      </p>
+      <ul className="space-y-1">
+        {issues.map((issue) => {
+          const style = RETURN_ISSUE_STYLES[issue.returnCondition!]!;
+          return (
+            <li key={issue.id} className="flex items-center gap-2.5 text-xs text-gray-700">
+              <span className="min-w-0 flex-1 truncate font-medium">{issue.bookTitle}</span>
+              <span className={`flex-none rounded-full px-2 py-0.5 text-[11px] font-semibold ${style.className}`}>
+                {style.label}
+              </span>
+              <span className="w-20 flex-none text-right text-[11px] text-gray-400">{formatDate(issue.returnedAt)}</span>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+function CancelRequestModal({ loan, busy, onClose, onConfirm }: {
+  loan: Loan;
+  busy: boolean;
+  onClose: () => void;
+  onConfirm: () => Promise<void>;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const confirm = async () => {
+    setError(null);
+    try {
+      await onConfirm();
+    } catch (err) {
+      setError(formatApiError(err instanceof Error ? err.message : "We could not cancel this request. Please try again."));
+    }
+  };
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+      <div role="alertdialog" aria-modal="true" aria-labelledby="cancel-request-title" className="w-full max-w-md rounded-2xl bg-white shadow-2xl">
+        <div className="flex items-start gap-4 px-6 pt-6">
+          <div className="flex h-11 w-11 flex-none items-center justify-center rounded-full bg-red-50">
+            <i className="ri-error-warning-line text-xl text-red-500" />
+          </div>
+          <div className="min-w-0">
+            <h3 id="cancel-request-title" className="text-lg font-bold text-gray-900" style={{ fontFamily: "'Playfair Display', serif" }}>
+              Cancel this borrow request?
+            </h3>
+            <p className="mt-1 text-sm text-gray-600">
+              <span className="font-semibold text-gray-800">{loan.borrowerName || "Unknown"}</span> • {loan.bookTitle}
+            </p>
+            <p className="mt-3 text-sm text-gray-500">
+              The request will be removed from the queue and the student will receive a cancellation email. This cannot be undone.
+            </p>
+            {error && <p role="alert" className="mt-3 text-sm font-semibold text-red-600">{error}</p>}
+          </div>
+        </div>
+        <div className="mt-6 flex justify-end gap-3 border-t border-gray-100 px-6 py-4">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={busy}
+            autoFocus
+            className="rounded-xl border border-gray-200 px-4 py-2 text-sm font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer disabled:opacity-50"
+          >
+            Keep request
+          </button>
+          <button
+            type="button"
+            onClick={() => void confirm()}
+            disabled={busy}
+            className="flex items-center gap-2 rounded-xl bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 cursor-pointer disabled:opacity-60"
+          >
+            {busy ? <i className="ri-loader-4-line animate-spin" /> : <i className="ri-close-circle-line" />}
+            Cancel request
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function getRequestedAtTime(loan: Loan) {
   const timestamp = new Date(loan.requestedAt).getTime();
   return Number.isNaN(timestamp) ? 0 : timestamp;
 }
 
 function BorrowQueue() {
-  const { loans, approveLoan, updateLoan } = useAdminData();
+  const { loans, approveLoan, updateLoan, setLoanAdminReminder, removeLoanAdminReminder } = useAdminData();
+  const [dateError, setDateError] = useState<string | null>(null);
+  const [reminderLoanId, setReminderLoanId] = useState<string | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<Loan | null>(null);
   const [search, setSearch] = useState("");
   const [confirming, setConfirming] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState<string | null>(null);
@@ -157,6 +537,15 @@ function BorrowQueue() {
 
   const pending = useMemo(
     () => loans.filter((l) => l.status === "requested" && l.loanType !== "notify"),
+    [loans],
+  );
+
+  const reminderLoan = reminderLoanId ? loans.find((loan) => loan.id === reminderLoanId) ?? null : null;
+
+  const returnsWithIssues = useMemo(
+    () => loans
+      .filter((l) => l.status === "returned" && l.returnCondition && RETURN_ISSUE_STYLES[l.returnCondition])
+      .sort((a, b) => new Date(b.returnedAt ?? 0).getTime() - new Date(a.returnedAt ?? 0).getTime()),
     [loans],
   );
 
@@ -215,14 +604,23 @@ function BorrowQueue() {
     });
   };
 
-  const handleSaveDates = async (loanId: string) => {
+  const handleSaveDates = async (loan: Loan) => {
+    setDateError(null);
+    // A start date may not leave the reminder after the last allowed day.
+    const latest = latestReminderDate(dateEdit.requestedFrom || null, deliveryDays[loan.id] ?? "", loan.deliveryDays ?? 0);
+    if (loan.adminReminderDate && latest && loan.adminReminderDate > latest) {
+      setDateError(`The reminder on ${formatDate(loan.adminReminderDate)} would be after the last allowed day (${formatDate(latest)}). Choose a new reminder day or remove the reminder first.`);
+      return;
+    }
     setSavingDates(true);
     try {
-      await updateLoan(loanId, {
+      await updateLoan(loan.id, {
         requestedFrom: dateEdit.requestedFrom || undefined,
         dueDate: dateEdit.dueDate || undefined,
       });
       setEditingDates(null);
+    } catch (error) {
+      setDateError(formatApiError(error instanceof Error ? error.message : "We could not save these dates."));
     } finally {
       setSavingDates(false);
     }
@@ -298,6 +696,9 @@ function BorrowQueue() {
                 <div className="flex flex-col sm:flex-row sm:items-center gap-4">
                   <div className="flex-1 min-w-0">
                     <BorrowerCard loan={loan} />
+                    <PreviousReturnIssues
+                      issues={returnsWithIssues.filter((past) => past.id !== loan.id && isSameBorrower(past, loan))}
+                    />
 
                     {/* Date period row */}
                     {editingDates === loan.id ? (
@@ -324,7 +725,7 @@ function BorrowQueue() {
                         </div>
                         <div className="flex items-center gap-2">
                           <button
-                            onClick={() => void handleSaveDates(loan.id)}
+                            onClick={() => void handleSaveDates(loan)}
                             disabled={savingDates}
                             className="flex items-center gap-1 px-3 py-1.5 bg-[#442F73] hover:bg-[#241453] text-white text-xs font-semibold rounded-lg cursor-pointer transition-colors disabled:opacity-60"
                           >
@@ -332,12 +733,13 @@ function BorrowQueue() {
                             Save
                           </button>
                           <button
-                            onClick={() => setEditingDates(null)}
+                            onClick={() => { setEditingDates(null); setDateError(null); }}
                             className="px-3 py-1.5 text-xs text-gray-400 hover:text-gray-600 rounded-lg cursor-pointer transition-colors"
                           >
                             Cancel
                           </button>
                         </div>
+                        {dateError && <p role="alert" className="mt-2 text-xs font-semibold text-red-600">{dateError}</p>}
                       </div>
                     ) : (
                       <div className="mt-2 flex items-center gap-1.5 ml-12">
@@ -382,11 +784,17 @@ function BorrowQueue() {
                         className="w-24 rounded-lg border border-gray-200 px-2.5 py-1.5 text-sm outline-none focus:border-[#442F73]"
                       />
                       <p className="text-[11px] text-gray-500">Required. Enter the total delivery days, or type 0 if already delivered. Return due: 30 days + delivery days from confirmation.</p>
-                      <ReturnDatePreview loan={loan} deliveryDays={deliveryDays[loan.id] ?? ""} label="If confirmed today:" />
+                      <ReturnDatePreview
+                        loan={loan}
+                        deliveryDays={deliveryDays[loan.id] ?? ""}
+                        label="If confirmed today:"
+                        warnBefore={loan.requestedFrom}
+                      />
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 sm:flex-none ml-12 sm:ml-0">
+                  {/* Row 1: Confirm + cancel; row 2: Notify me, centred under Confirm. */}
+                  <div className="grid grid-cols-[auto_auto] items-center justify-start gap-x-2 gap-y-3 sm:grid-rows-[1fr_auto] sm:flex-none sm:self-stretch ml-12 sm:ml-0">
                     <form
                       id={`confirm-loan-${loan.id}`}
                       className="contents"
@@ -398,7 +806,7 @@ function BorrowQueue() {
                     <button
                       type="submit"
                       disabled={!!confirming || !!cancelling}
-                      className="flex items-center gap-1.5 px-4 py-2 bg-[#442F73] hover:bg-[#241453] text-white text-xs font-semibold rounded-xl cursor-pointer transition-colors disabled:opacity-60 disabled:cursor-not-allowed whitespace-nowrap"
+                      className="flex h-9 w-full items-center justify-center gap-1.5 px-4 bg-[#442F73] hover:bg-[#241453] text-white text-xs font-semibold rounded-xl cursor-pointer transition-colors disabled:opacity-60 disabled:cursor-not-allowed whitespace-nowrap"
                     >
                       {confirming === loan.id ? (
                         <>
@@ -414,8 +822,10 @@ function BorrowQueue() {
                     </button>
                     </form>
                     <button
-                      onClick={() => void handleCancel(loan.id)}
+                      onClick={() => setCancelTarget(loan)}
                       disabled={!!confirming || !!cancelling}
+                      title="Cancel this request"
+                      aria-label="Cancel this request"
                       className="flex items-center gap-1 px-3 py-2 text-xs text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-xl cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed border border-transparent hover:border-red-100"
                     >
                       {cancelling === loan.id ? (
@@ -424,6 +834,9 @@ function BorrowQueue() {
                         <i className="ri-close-line text-base" />
                       )}
                     </button>
+                    <div className="col-start-1 justify-self-stretch">
+                      <NotifyMeButton loan={loan} deliveryDays={deliveryDays[loan.id] ?? ""} onOpen={() => setReminderLoanId(loan.id)} />
+                    </div>
                   </div>
                 </div>
               </div>
@@ -440,6 +853,29 @@ function BorrowQueue() {
           )}
         </div>
       ))}
+      {cancelTarget && (
+        <CancelRequestModal
+          loan={cancelTarget}
+          busy={cancelling === cancelTarget.id}
+          onClose={() => setCancelTarget(null)}
+          onConfirm={async () => {
+            await handleCancel(cancelTarget.id);
+            setCancelTarget(null);
+          }}
+        />
+      )}
+      {reminderLoan && (
+        <ReminderModal
+          loan={reminderLoan}
+          deliveryDays={deliveryDays[reminderLoan.id] ?? ""}
+          onClose={() => setReminderLoanId(null)}
+          onSave={async (reminderDate) => {
+            const days = deliveryDays[reminderLoan.id] ?? "";
+            await setLoanAdminReminder(reminderLoan.id, reminderDate, isValidDeliveryDays(days) ? Number(days) : undefined);
+          }}
+          onRemove={async () => { await removeLoanAdminReminder(reminderLoan.id); }}
+        />
+      )}
     </div>
   );
 }

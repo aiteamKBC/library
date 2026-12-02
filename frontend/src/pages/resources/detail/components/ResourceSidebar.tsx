@@ -11,7 +11,7 @@ interface Props {
 
 export default function ResourceSidebar({ resource, onRequestBook }: Props) {
   const { user } = useLibrarySession();
-  const { availableCopies, borrowableCopies, pendingBorrowRequests, queueFull, canBorrow } = getResourceQueueMetrics(resource);
+  const { pendingBorrowRequests, queueFull, canBorrow } = getResourceQueueMetrics(resource);
   const expectedAvailableText = resource.expectedAvailableDate
     ? formatLibraryDate(resource.expectedAvailableDate)
     : null;
@@ -20,11 +20,10 @@ export default function ResourceSidebar({ resource, onRequestBook }: Props) {
     available: {
       badge: "bg-emerald-500/15 text-emerald-100 border border-emerald-300/20",
       panel: "bg-emerald-500/10 border border-emerald-300/15",
+      // No copy counts on the student page.
       text: pendingBorrowRequests > 0
-        ? `${borrowableCopies} cop${borrowableCopies === 1 ? "y remains" : "ies remain"} available to borrow, with ${pendingBorrowRequests} pending request${pendingBorrowRequests === 1 ? "" : "s"} already in the queue.`
-        : availableCopies > 0
-          ? `${availableCopies} cop${availableCopies === 1 ? "y is" : "ies are"} currently on the shelf and available to request.`
-          : "A copy is currently on the shelf and available to request.",
+        ? "Copies remain available to borrow, with pending requests already in the queue."
+        : "Copies are currently on the shelf and available to request.",
     },
     queueFull: {
       badge: "bg-amber-500/15 text-amber-100 border border-amber-300/20",
@@ -85,8 +84,8 @@ export default function ResourceSidebar({ resource, onRequestBook }: Props) {
   const primaryActionDisabled = !canRequest;
 
   return (
-    <div className="space-y-5 sticky top-24">
-      <div className="bg-[#241453] rounded-2xl p-5">
+    <div className="h-full">
+      <div className="flex h-full flex-col bg-[#241453] rounded-2xl p-5">
         <h3 className="font-bold text-white text-base mb-1" style={{ fontFamily: "'Playfair Display', serif" }}>
           Library Record
         </h3>
@@ -102,21 +101,7 @@ export default function ResourceSidebar({ resource, onRequestBook }: Props) {
             </div>
           )}
         </div>
-        <div className="mt-4 grid grid-cols-3 gap-2">
-          <div className="rounded-xl border border-white/10 bg-white/5 px-3 py-3">
-            <p className="text-[10px] uppercase tracking-wide text-white/45">Copies on Shelf</p>
-            <p className="mt-1 text-lg font-bold text-white">{availableCopies}</p>
-          </div>
-          <div className="rounded-xl border border-white/10 bg-white/5 px-3 py-3">
-            <p className="text-[10px] uppercase tracking-wide text-white/45">Available to Borrow</p>
-            <p className="mt-1 text-lg font-bold text-white">{borrowableCopies}</p>
-          </div>
-          <div className="rounded-xl border border-white/10 bg-white/5 px-3 py-3">
-            <p className="text-[10px] uppercase tracking-wide text-white/45">Pending Requests</p>
-            <p className="mt-1 text-lg font-bold text-white">{pendingBorrowRequests}</p>
-          </div>
-        </div>
-        <div className="space-y-3 mt-5">
+        <div className="space-y-3 mt-auto pt-5">
           <button
             onClick={onRequestBook}
             disabled={primaryActionDisabled}

@@ -1,4 +1,5 @@
 """App-only Graph transport. No network at import; no hidden sendMail retries."""
+import base64
 import json
 import threading
 import time
@@ -9,6 +10,7 @@ from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.core.validators import validate_email
 
+from .email_templates import RETURN_EVIDENCE_CID, return_evidence_attachment
 from .email_policy import require_live_graph, owns_event, recipient_rejection, graph_mailbox_target
 # Keep existing imports/tests/API compatible while the worker is provider-neutral.
 from .email_transport import DeliveryResult as GraphResult, http_request, retry_after_seconds, safe_request_id
@@ -76,6 +78,16 @@ class GraphClient:
         body = {"message": {"subject": subject, "body": {"contentType": "HTML", "content": html},
                             "toRecipients": [{"emailAddress": {"address": message.recipient_email}}]},
                 "saveToSentItems": True}
+        attachment = return_evidence_attachment(message)
+        if attachment:
+            filename, maintype, subtype, data = attachment
+            inline = maintype == "image" and f"cid:{RETURN_EVIDENCE_CID}" in html
+            file_attachment = {"@odata.type": "#microsoft.graph.fileAttachment", "name": filename,
+                               "contentType": f"{maintype}/{subtype}",
+                               "contentBytes": base64.b64encode(data).decode("ascii"), "isInline": inline}
+            if inline:
+                file_attachment["contentId"] = RETURN_EVIDENCE_CID
+            body["message"]["attachments"] = [file_attachment]
         body["message"]["replyTo"] = [{"emailAddress": {"address": reply_to}}]
         request = Request(f"https://graph.microsoft.com/v1.0/users/{quote(mailbox_target, safe='')}/sendMail",
                           data=json.dumps(body).encode(), headers={"Authorization": f"Bearer {token}",

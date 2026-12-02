@@ -140,8 +140,10 @@ class Resource(models.Model):
 
     @property
     def queue_full(self) -> bool:
-        shelf_available = self._shelf_available_copies()
-        return shelf_available > 0 and self.pending_borrow_request_count >= shelf_available
+        # Pending requests no longer block new ones: every request on a shelf
+        # copy joins the Borrow Queue and the library team picks who to confirm.
+        # Kept for API compatibility; always False.
+        return False
 
     @property
     def pending_requests_cover_available_copies(self) -> bool:
@@ -296,7 +298,8 @@ class Resource(models.Model):
 
     @property
     def can_borrow(self) -> bool:
-        return self.borrowable_copies > 0
+        # Open while any copy is on the shelf, even if other requests are pending.
+        return self._shelf_available_copies() > 0
 
     @property
     def can_reserve(self) -> bool:
@@ -511,6 +514,8 @@ class Loan(models.Model):
     return_condition = models.CharField(max_length=20, choices=ReturnCondition.choices, blank=True)
     return_condition_notes = models.TextField(blank=True)
     return_evidence = models.FileField(upload_to=loan_return_evidence_upload_to, blank=True)
+    # Day the library team asked to be reminded to confirm this request (09:00 London).
+    admin_reminder_date = models.DateField(null=True, blank=True, editable=False)
     approved_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,

@@ -1,6 +1,7 @@
 """Transactional event producers. No transport, signals or on_commit gap."""
 import hashlib
 import uuid
+from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -50,15 +51,13 @@ def cancel_stale_deadline_events(loan):
             row.save()
 
 
-def availability_targets(resource_id, *, excluded_copy_id=None):
-    """Fresh inventory/queue snapshot, shared by producers and submission checks.
+# Notify alerts go out one student at a time, oldest registration first. While the
+# book stays available, the next student is emailed after this gap.
+NOTIFY_CASCADE_GAP = timedelta(days=2)
 
-    Pending borrow requests cover shelf copies (Resource.borrowable_copies).
-    Notify registrations are informational, not reservations. Notify them only
-    when there is surplus after the borrow queue; do not change approval rules.
-    A source may exclude a copy reset automatically from lost/maintenance during
-    that operation. This is not a persistent inventory or borrowing restriction.
-    """
+
+def free_copies(resource_id, *, excluded_copy_id=None):
+    """Shelf copies a student could request now (pending requests do not block)."""
     from .models import BookCopy, Loan
     occupied = Loan.objects.filter(
         status__in=(*Loan.circulation_statuses(), *Loan.pre_checkout_statuses(), "reserved")
@@ -66,26 +65,42 @@ def availability_targets(resource_id, *, excluded_copy_id=None):
     copies = BookCopy.objects.filter(resource_id=resource_id, status="available").exclude(pk__in=occupied)
     if excluded_copy_id is not None:
         copies = copies.exclude(pk=excluded_copy_id)
-    free = copies.count()
-    if not free:
+    return copies.count()
+
+
+def availability_targets(resource_id, *, excluded_copy_id=None):
+    """The next Notify registration to email: the oldest one not emailed yet.
+
+    Only Notify registrations get availability emails; waiting borrow requests
+    are handled by the library team in the Borrow Queue. A source may exclude a
+    copy reset automatically from lost/maintenance during that operation.
+    """
+    from .models import Loan
+    if not free_copies(resource_id, excluded_copy_id=excluded_copy_id):
         return []
-    waiting = list(Loan.objects.filter(book_copy__resource_id=resource_id, status="requested",
-                                      returned_at__isnull=True).order_by("requested_at", "pk"))
-    borrowers = [loan for loan in waiting if loan.loan_type == "borrow"]
-    targets = borrowers[:free]
-    if free > len(borrowers):
-        targets.extend(loan for loan in waiting if loan.loan_type == "notify")
-    return targets
+    emailed = EmailOutbox.objects.filter(event_type="notify_available").exclude(status="cancelled").values("loan_id")
+    target = (Loan.objects.filter(book_copy__resource_id=resource_id, status="requested", loan_type="notify",
+                                  returned_at__isnull=True)
+              .exclude(pk__in=emailed).order_by("requested_at", "pk").first())
+    return [target] if target else []
 
 
 def availability_eligible(loan):
-    if loan is None or loan.status != "requested" or loan.returned_at is not None or not loan.book_copy_id:
+    """Checked again just before sending: a Notify alert is current while a copy is free."""
+    if (loan is None or loan.status != "requested" or loan.loan_type != "notify"
+            or loan.returned_at is not None or not loan.book_copy_id):
         return False
-    return any(target.pk == loan.pk for target in availability_targets(loan.book_copy.resource_id))
+    return free_copies(loan.book_copy.resource_id) > 0
+
+
+def notified_recently(resource_id, now=None):
+    since = (now or timezone.now()) - NOTIFY_CASCADE_GAP
+    return EmailOutbox.objects.filter(event_type="notify_available", loan__book_copy__resource_id=resource_id,
+                                      created_at__gt=since).exclude(status="cancelled").exists()
 
 
 @coalesce_wakeups()
-def record_book_availability(resource_id, *, excluded_copy_id=None):
+def record_book_availability(resource_id, *, excluded_copy_id=None, immediate=True):
     """Enqueue in the source transaction, under the shared resource mutex."""
     if not transaction.get_connection().in_atomic_block:
         raise RuntimeError("Availability detection requires the source database transaction.")
@@ -93,8 +108,12 @@ def record_book_availability(resource_id, *, excluded_copy_id=None):
         return
     from .models import Resource
     Resource.lock_availability(resource_id)
+    # A copy coming back emails the next student at once; otherwise (the daily
+    # cascade, a cancelled request) keep the gap between alerts.
+    if not immediate and notified_recently(resource_id):
+        return
     for target in availability_targets(resource_id, excluded_copy_id=excluded_copy_id):
-        emit_loan(target, "notify_available" if target.loan_type == "notify" else "book_now_available")
+        emit_loan(target, "notify_available")
 
 
 def saved_zone(user):
@@ -241,6 +260,13 @@ def library_url():
     return getattr(settings, "FRONTEND_BASE_URL", "http://localhost:3001").rstrip("/") + "/resources"
 
 
+def loan_start_date(loan):
+    """Confirmation day + delivery days: the "Loan start date" of the confirmation email."""
+    if loan.confirmation_local_date is None:
+        return None
+    return (loan.confirmation_local_date + timedelta(days=loan.delivery_days)).isoformat()
+
+
 def loan_payload(loan):
     resource = loan.book_copy.resource if loan.book_copy_id else None
     return {
@@ -253,6 +279,7 @@ def loan_payload(loan):
         "requested_from": loan.requested_from.isoformat() if loan.requested_from else None,
         "due_date": loan.due_date.isoformat() if loan.due_date else None,
         "delivery_days": loan.delivery_days, "library_url": library_url(),
+        "loan_start_date": loan_start_date(loan),
     }
 
 
@@ -262,6 +289,11 @@ def emit_loan(loan, event, *, suffix="", extra=None, admin=False):
         Resource.lock_availability(loan.book_copy.resource_id)
         loan = Loan.objects.get(pk=loan.pk)
     payload = {**loan_payload(loan), **(extra or {})}
+    if (event in ("borrow_confirmed", "reservation_confirmed")
+            and loan.confirmation_local_date is not None):
+        payload["expected_delivery_date"] = (
+            loan.confirmation_local_date + timedelta(days=loan.delivery_days)
+        ).isoformat()
     eid = event_uuid(loan, event, suffix)
     email = loan.borrower_email or (loan.borrower.email if loan.borrower_id else "")
     snapshots = ({"due_date_snapshot": loan.due_date, "deadline_revision": loan.email_deadline_revision}
@@ -293,6 +325,8 @@ def record_loan_change(loan, previous, *, availability_excluded_copy_id=None):
     from .models import Loan
     loan = Loan.objects.select_related("borrower", "book_copy__resource").get(pk=loan.pk)
     cancel_stale_deadline_events(loan)
+    from .admin_reminders import sync_admin_reminder
+    sync_admin_reminder(loan, previous)
     if previous and previous.loan_type == "notify" and loan.loan_type != "notify":
         # Loan.save holds the loan lock. Cancel only work that has not crossed
         # the submission boundary, in the same transaction as the conversion.
@@ -325,12 +359,19 @@ def record_loan_change(loan, previous, *, availability_excluded_copy_id=None):
         emit_loan(loan, "loan_cancelled")
     if previous and loan.status == "returned" and previous.status != "returned":
         from .views import build_feedback_url
-        emit_loan(loan, "loan_returned", extra={"feedback_url": build_feedback_url(loan)})
+        from .email_templates import return_evidence_kind
+        emit_loan(loan, "loan_returned", extra={
+            "feedback_url": build_feedback_url(loan),
+            "return_condition": loan.return_condition,
+            "has_return_evidence": bool(loan.return_evidence),
+            "return_evidence_kind": return_evidence_kind(loan.return_evidence.name if loan.return_evidence else ""),
+        })
     # Cancelling a pending borrow frees queue capacity without changing the
     # copy's shelf status. Copy occupancy transitions are detected by sync.
     if (previous and previous.loan_type == "borrow" and previous.status == "requested"
             and (loan.status != "requested" or loan.loan_type != "borrow")):
-        record_book_availability(previous.book_copy.resource_id, excluded_copy_id=availability_excluded_copy_id)
+        record_book_availability(previous.book_copy.resource_id, excluded_copy_id=availability_excluded_copy_id,
+                                 immediate=False)
 
 
 @coalesce_wakeups()
@@ -344,9 +385,10 @@ def record_book_request(request):
                "library_url": library_url()}
     enqueue(event=event, event_id=eid, user=request.requester, email=request.student_email,
             role="student", payload=payload, book_request=request)
+    admin_payload = {**payload, "borrower_email": request.student_email, "borrower_phone": request.student_phone}
     for user in administrators():
         enqueue(event=event, event_id=eid, user=user, email=user.email,
-                role="admin", payload=payload, book_request=request)
+                role="admin", payload=admin_payload, book_request=request)
 
 
 def enqueue_manual(loan, *, subject, message, request_id):

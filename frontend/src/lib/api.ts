@@ -486,7 +486,20 @@ export const api = {
     return updated;
   },
   previewLoanReturnDate: (id: string, deliveryDays: number) =>
-    request<{ dueDate: string }>(`/loans/${id}/return-date-preview/?deliveryDays=${deliveryDays}`, { cache: "no-store" }),
+    request<{ dueDate: string; expectedDeliveryDate?: string }>(`/loans/${id}/return-date-preview/?deliveryDays=${deliveryDays}`, { cache: "no-store" }),
+  setLoanAdminReminder: async (id: string, reminderDate: string, deliveryDays?: number) => {
+    const updated = await request<Loan>(`/loans/${id}/admin-reminder/`, {
+      method: "POST",
+      body: JSON.stringify(deliveryDays === undefined ? { reminderDate } : { reminderDate, deliveryDays }),
+    });
+    invalidateCache("/loans/");
+    return updated;
+  },
+  removeLoanAdminReminder: async (id: string) => {
+    const updated = await request<Loan>(`/loans/${id}/admin-reminder/`, { method: "DELETE" });
+    invalidateCache("/loans/");
+    return updated;
+  },
   approveLoan: async (id: string, deliveryDays: number) => {
     const approved = await request<Loan>(`/loans/${id}/approve/`, {
       method: "POST",

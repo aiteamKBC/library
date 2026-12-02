@@ -311,9 +311,9 @@ export default function ResourceDetailPage() {
 
       <section className="py-12 bg-[#F9F4EC]">
         <div className="max-w-7xl mx-auto px-4 md:px-6">
-          <div className="flex flex-col gap-8 items-stretch lg:flex-row lg:items-start">
-            <main className="w-full flex-1 min-w-0 space-y-6">
-              <div className="bg-white rounded-2xl border border-[#E9D9BD] p-6 md:p-8">
+          {/* Row 1: Book Information and Library Record share one height. */}
+          <div className="grid grid-cols-1 gap-x-8 gap-y-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
+              <div className="min-w-0 bg-white rounded-2xl border border-[#E9D9BD] p-6 md:p-8 lg:col-start-1 lg:row-start-1">
                 <h2 className="font-bold text-[#241453] text-lg mb-4 flex items-center gap-2" style={{ fontFamily: "'Playfair Display', serif" }}>
                   <i className="ri-information-line text-[#442F73]" />
                   Book Information
@@ -358,6 +358,12 @@ export default function ResourceDetailPage() {
                 </div>
               </div>
 
+            <aside className="order-last w-full lg:order-none lg:col-start-2 lg:row-start-1">
+              <ResourceSidebar resource={resource} onRequestBook={handleRequestBook} />
+            </aside>
+
+            {(feedbackCount > 0 || related.length > 0) && (
+            <main className="min-w-0 space-y-6 lg:col-start-1">
               {feedbackCount > 0 && (
                 <div className="bg-white rounded-2xl border border-[#E9D9BD] p-6 md:p-8">
                   <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
@@ -400,10 +406,7 @@ export default function ResourceDetailPage() {
 
               {related.length > 0 && <RelatedResources resources={related} />}
             </main>
-
-            <aside className="w-full lg:w-72 flex-none">
-              <ResourceSidebar resource={resource} onRequestBook={handleRequestBook} />
-            </aside>
+            )}
           </div>
         </div>
       </section>

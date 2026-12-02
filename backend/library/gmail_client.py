@@ -20,6 +20,7 @@ from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.core.validators import validate_email
 from django.utils import timezone
 
+from .email_templates import RETURN_EVIDENCE_CID, return_evidence_attachment
 from .email_policy import gmail_identities, owns_event, recipient_rejection, require_live_gmail
 from .email_transport import DeliveryResult, http_request, retry_after_seconds
 
@@ -118,15 +119,32 @@ class GmailClient:
         # Stable for diagnostics, NOT a promise of Gmail-side deduplication.
         mime["Message-ID"] = f"<{message.id}@{sender.rsplit('@', 1)[1]}>"
         mime.set_content(html, subtype="html", charset="utf-8")
-        body = json.dumps({"raw": base64.urlsafe_b64encode(mime.as_bytes()).decode("ascii")}).encode("utf-8")
+        attachment = return_evidence_attachment(message)
+        if attachment:
+            filename, maintype, subtype, data = attachment
+            if maintype == "image" and f"cid:{RETURN_EVIDENCE_CID}" in html:
+                # Shown under the book condition (multipart/related).
+                mime.add_related(data, maintype=maintype, subtype=subtype, cid=f"<{RETURN_EVIDENCE_CID}>",
+                                 filename=filename, disposition="inline")
+            else:
+                mime.add_attachment(data, maintype=maintype, subtype=subtype, filename=filename)
         token, error = self._access_token()
         if error:
             return error
         # Target the explicitly verified account; 'me' would conceal a grant for
         # the wrong Google account. Sender aliases need separate prior approval.
-        request = Request(f"https://gmail.googleapis.com/gmail/v1/users/{quote(account, safe='')}/messages/send",
-                          data=body, method="POST",
-                          headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+        account_path = quote(account, safe="")
+        if attachment:
+            # The media upload endpoint accepts messages up to 35 MB; the JSON
+            # endpoint is too small for evidence files of up to 10 MB.
+            request = Request(f"https://gmail.googleapis.com/upload/gmail/v1/users/{account_path}/messages/send"
+                              "?uploadType=media", data=mime.as_bytes(), method="POST",
+                              headers={"Authorization": f"Bearer {token}", "Content-Type": "message/rfc822"})
+        else:
+            body = json.dumps({"raw": base64.urlsafe_b64encode(mime.as_bytes()).decode("ascii")}).encode("utf-8")
+            request = Request(f"https://gmail.googleapis.com/gmail/v1/users/{account_path}/messages/send",
+                              data=body, method="POST",
+                              headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
         try:
             status, headers, raw = self.transport(request)
         except Exception:

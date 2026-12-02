@@ -4,7 +4,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from .email_events import enqueue, event_uuid, identity, loan_payload, saved_zone
+from .email_events import enqueue, event_uuid, identity, loan_payload, record_book_availability, saved_zone
 from .email_models import EmailOutbox
 from .email_policy import enqueue_enabled, owns_event, routes_to_django
 from .notification_timing import due_reminder
@@ -88,4 +88,16 @@ def schedule_reminders(*, now=None, limit=1000):
                     due_date_snapshot=plan.due_date, deadline_revision=plan.deadline_revision,
                     reminder_local_date=plan.local_day, available_at=plan.scheduled_at_utc, expires_at=plan.expires_at_utc)
             counts["queued"] += 1
+    counts["notify_alerts"] = cascade_notify_alerts()
     return counts
+
+
+def cascade_notify_alerts():
+    """While a book stays available, email the next Notify student every two days."""
+    from .models import Loan
+    resource_ids = (Loan.objects.filter(status="requested", loan_type="notify", returned_at__isnull=True)
+                    .values_list("book_copy__resource_id", flat=True).distinct())
+    for resource_id in list(resource_ids):
+        with transaction.atomic():
+            record_book_availability(resource_id, immediate=False)
+    return len(resource_ids)

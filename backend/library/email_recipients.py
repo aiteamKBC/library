@@ -6,7 +6,9 @@ from .email_policy import EVENTS
 
 
 REMINDER_EVENTS = frozenset({"due_today", "overdue"})
-ADMIN_EVENTS = frozenset({"loan_submitted", "book_request_submitted"})
+# Sent only to the library team (e.g. the "Notify me" confirm reminder).
+ADMIN_ONLY_EVENTS = frozenset({"start_date_reminder"})
+ADMIN_EVENTS = frozenset({"loan_submitted", "book_request_submitted"}) | ADMIN_ONLY_EVENTS
 
 
 def _same_address(address, expected):
@@ -42,6 +44,8 @@ def source_recipient_allowed(message, address):
                     "reminder" if event in REMINDER_EVENTS else "event")):
             return False
         if role == "admin" and event not in ADMIN_EVENTS:
+            return False
+        if role == "student" and event in ADMIN_ONLY_EVENTS:
             return False
 
         loan_id = getattr(message, "loan_id", None)

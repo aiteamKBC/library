@@ -1,5 +1,6 @@
 from django.contrib.auth import login as django_login, logout as django_logout
 import json
+from datetime import timedelta
 from urllib.parse import quote
 
 from django.conf import settings
@@ -33,6 +34,7 @@ from .serializers import (
     BookRequestSerializer,
     CategorySerializer,
     LoanSerializer,
+    AdminReminderSerializer,
     LoanApprovalSerializer,
     OutboundEmailSerializer,
     ResourceSerializer,
@@ -403,10 +405,6 @@ class LoanViewSet(viewsets.ModelViewSet):
             requested_status = payload.get("status") or Loan.LoanStatus.REQUESTED
             requested_loan_type = payload.get("loanType") or payload.get("loan_type") or Loan.LoanType.BORROW
             if requested_status == Loan.LoanStatus.REQUESTED and requested_loan_type == Loan.LoanType.BORROW and not resource.can_borrow:
-                if resource.queue_full:
-                    raise ValidationError({
-                        "resourceId": "All currently available copies are already covered by pending requests. Please register for notify instead."
-                    })
                 raise ValidationError({
                     "resourceId": "No copies are currently open to borrow. Please register for notify instead."
                 })
@@ -769,7 +767,32 @@ class LoanViewSet(viewsets.ModelViewSet):
             due_date = loan.preview_due_date(values.validated_data["deliveryDays"])
         except DjangoValidationError as exc:
             raise ValidationError(exc.message_dict) from exc
-        return Response({"dueDate": due_date.isoformat()}, headers={"Cache-Control": "no-store"})
+        body = {"dueDate": due_date.isoformat()}
+        if loan.status in {Loan.LoanStatus.REQUESTED, Loan.LoanStatus.RESERVED}:
+            # Confirmation day + delivery days; the loan period follows it.
+            body["expectedDeliveryDate"] = (due_date - timedelta(days=Loan.BORROWING_DAYS)).isoformat()
+        return Response(body, headers={"Cache-Control": "no-store"})
+
+    @action(detail=True, methods=["post", "delete"], permission_classes=[IsLibraryStaff], url_path="admin-reminder")
+    def admin_reminder(self, request, pk=None):
+        from .admin_reminders import remove_admin_reminder, set_admin_reminder
+        if request.method == "DELETE":
+            with transaction.atomic():
+                loan = Loan.objects.select_for_update().get(pk=self.get_object().pk)
+                remove_admin_reminder(loan)
+            loan.refresh_from_db()
+            return Response(self.get_serializer(loan).data)
+        values = AdminReminderSerializer(data=request.data)
+        values.is_valid(raise_exception=True)
+        with transaction.atomic():
+            loan = Loan.objects.select_for_update().get(pk=self.get_object().pk)
+            try:
+                set_admin_reminder(loan, values.validated_data["reminderDate"],
+                                   delivery_days=values.validated_data.get("deliveryDays"))
+            except DjangoValidationError as exc:
+                raise ValidationError(exc.message_dict) from exc
+        loan.refresh_from_db()
+        return Response(self.get_serializer(loan).data)
 
     @action(detail=True, methods=["post"], permission_classes=[IsLibraryStaff])
     def send_email(self, request, pk=None):

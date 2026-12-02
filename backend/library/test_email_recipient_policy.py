@@ -13,6 +13,7 @@ from .email_policy import (
     require_live_delivery, routes_to_django,
 )
 from .email_models import EmailOutbox
+from .email_recipients import ADMIN_ONLY_EVENTS
 from .gmail_client import GmailClient
 from .graph_client import GraphClient
 from .models import BookRequest, Loan, UserProfile
@@ -134,8 +135,9 @@ class SourceScopedRecipientTests(TestCase):
         return recipient_allowed(message.recipient_email, message=message)
 
     def test_all_thirteen_student_events_allow_their_current_source_recipient(self):
-        self.assertEqual(len(EVENTS), 13)
-        for event in EVENTS:
+        student_events = EVENTS - ADMIN_ONLY_EVENTS
+        self.assertEqual(len(student_events), 13)
+        for event in student_events:
             with self.subTest(event=event):
                 message = self.message(event)
                 self.assertTrue(self.allowed(message))
@@ -145,7 +147,12 @@ class SourceScopedRecipientTests(TestCase):
         for event in EVENTS:
             with self.subTest(event=event):
                 self.assertEqual(self.allowed(self.message(event, "admin")),
-                                 event in ("loan_submitted", "book_request_submitted"))
+                                 event in ("loan_submitted", "book_request_submitted", "start_date_reminder"))
+
+    def test_admin_only_events_never_reach_students(self):
+        for event in ADMIN_ONLY_EVENTS:
+            with self.subTest(event=event):
+                self.assertFalse(self.allowed(self.message(event)))
 
     def test_message_metadata_cannot_substitute_another_source_or_recipient(self):
         for event in ("loan_submitted", "book_request_submitted"):

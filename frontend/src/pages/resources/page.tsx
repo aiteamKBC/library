@@ -4,7 +4,7 @@ import Navbar from "../../components/feature/Navbar";
 import Footer from "../../components/feature/Footer";
 import { useAdminData } from "../../hooks/useAdminData";
 import RequestModal from "./components/RequestModal";
-import { formatResourceAvailabilityLine, getResourceQueueMetrics } from "../../lib/resourceAvailability";
+import { formatResourceAvailabilityLabel, formatResourceAvailabilityLine, getResourceQueueMetrics } from "../../lib/resourceAvailability";
 import { rankResources } from "../../lib/search";
 
 export default function ResourcesPage() {
@@ -159,16 +159,9 @@ export default function ResourcesPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
             {filtered.map((book) => {
               const color = categoryColorMap[book.category] ?? "#442F73";
-              const { queueFull } = getResourceQueueMetrics(book);
-              const availabilityBadge = queueFull
-                ? "bg-amber-50 text-amber-700 border border-amber-200"
-                : {
-                available: "bg-emerald-50 text-emerald-700 border border-emerald-200",
-                borrowed: "bg-amber-50 text-amber-700 border border-amber-200",
-                reserved: "bg-sky-50 text-sky-700 border border-sky-200",
-                maintenance: "bg-gray-100 text-gray-600 border border-gray-200",
-                lost: "bg-rose-50 text-rose-600 border border-rose-200",
-              }[book.availabilityStatus ?? "lost"] ?? "bg-gray-100 text-gray-600 border border-gray-200";
+              const availabilityBadge = getResourceQueueMetrics(book).canBorrow
+                ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                : "bg-orange-50 text-orange-700 border border-orange-200";
 
               return (
                 <Link
@@ -229,7 +222,7 @@ export default function ResourcesPage() {
                     <div className="flex flex-col gap-1">
                       <span className="text-xs text-gray-400">{formatResourceAvailabilityLine(book)}</span>
                       <span className={`inline-flex w-fit px-2 py-0.5 text-[10px] font-semibold rounded-full ${availabilityBadge}`}>
-                        {book.availabilityLabel ?? "Unavailable"}
+                        {formatResourceAvailabilityLabel(book)}
                       </span>
                     </div>
                     <span className="flex items-center gap-1 text-xs font-semibold text-[#442F73] group-hover:gap-2 transition-all duration-200">

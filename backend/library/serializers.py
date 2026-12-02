@@ -188,6 +188,12 @@ class BookCopySerializer(UTCModelSerializer):
         read_only_fields = ["id", "added_at", "updated_at", "resourceId", "resourceTitle"]
 
 
+class AdminReminderSerializer(serializers.Serializer):
+    reminderDate = serializers.DateField()
+    # The delivery days typed on the card (not saved until confirmation).
+    deliveryDays = serializers.IntegerField(min_value=0, max_value=32767, required=False)
+
+
 class LoanApprovalSerializer(serializers.Serializer):
     deliveryDays = serializers.IntegerField(min_value=0, max_value=32767, required=True)
 
@@ -222,6 +228,7 @@ class LoanSerializer(UTCModelSerializer):
     returnConditionNotes = serializers.CharField(source="return_condition_notes", allow_blank=True, required=False)
     returnEvidence = serializers.FileField(source="return_evidence", allow_empty_file=False, allow_null=True, required=False)
     returnEvidenceName = serializers.SerializerMethodField()
+    adminReminderDate = serializers.DateField(source="admin_reminder_date", read_only=True, allow_null=True)
 
     class Meta:
         model = Loan
@@ -253,6 +260,7 @@ class LoanSerializer(UTCModelSerializer):
             "returnConditionNotes",
             "returnEvidence",
             "returnEvidenceName",
+            "adminReminderDate",
             "notes",
         ]
         read_only_fields = ["bookTitle", "accessionNumber", "availabilityStatus"]
@@ -306,6 +314,19 @@ class LoanSerializer(UTCModelSerializer):
             book_copy = BookCopy.objects.select_related("resource").filter(pk=book_copy_id).first()
         elif self.instance is not None:
             book_copy = self.instance.book_copy
+
+        if (self.instance is not None and "requested_from" in attrs and requested_from
+                and self.instance.admin_reminder_date is not None):
+            from .admin_reminders import latest_reminder_date
+            latest = latest_reminder_date(requested_from, attrs.get("delivery_days", self.instance.delivery_days))
+            if latest is not None and self.instance.admin_reminder_date > latest:
+                raise serializers.ValidationError({
+                    "requestedFrom": (
+                        f"The reminder on {self.instance.admin_reminder_date.strftime('%d %b %Y')} would be after the "
+                        f"last allowed day ({latest.strftime('%d %b %Y')}). Choose a new reminder day or remove "
+                        "the reminder first."
+                    ),
+                })
 
         if next_status == Loan.LoanStatus.RESERVED and requested_from and book_copy:
             expected_available_date = book_copy.resource.expected_available_date

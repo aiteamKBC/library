@@ -110,6 +110,7 @@ export interface Loan {
   returnConditionNotes?: string;
   returnEvidence?: string | null;
   returnEvidenceName?: string | null;
+  adminReminderDate?: string | null; // read-only: day the admin reminder email is sent (09:00 London)
   notes?: string;
 }
 

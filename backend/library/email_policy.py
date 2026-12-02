@@ -8,7 +8,7 @@ EVENTS = frozenset({
     "loan_submitted", "book_request_submitted", "notify_registered",
     "borrow_confirmed", "reservation_confirmed", "notify_available",
     "book_now_available", "loan_returned", "due_date_changed", "loan_cancelled",
-    "manual_email", "due_today", "overdue",
+    "manual_email", "due_today", "overdue", "start_date_reminder",
 })
 
 

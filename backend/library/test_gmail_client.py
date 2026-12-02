@@ -73,6 +73,41 @@ class GmailTransportTests(SimpleTestCase):
         self.assertIsNone(mime["Bcc"])
         self.assertNotIn("synthetic-refresh-token", calls[-1].data.decode())
 
+    def test_return_photo_is_embedded_inline_and_uses_upload_endpoint(self):
+        calls, transport = self.fake()
+        evidence = ("proof.png", "image", "png", b"PNG synthetic")
+        html = '<p>Body</p><img src="cid:return-evidence@kbc-library">'
+        with patch("library.gmail_client.return_evidence_attachment", return_value=evidence):
+            result = GmailClient(transport).send(self.message(), "Synthetic", html)
+        self.assertEqual(result.outcome, "accepted")
+        self.assertEqual(calls[-1].full_url, "https://gmail.googleapis.com/upload/gmail/v1/users/"
+                                             "google-account%40example.test/messages/send?uploadType=media")
+        self.assertEqual(calls[-1].get_header("Content-type"), "message/rfc822")
+        mime = BytesParser(policy=policy.default).parsebytes(calls[-1].data)
+        self.assertEqual(mime.get_content_type(), "multipart/related")
+        self.assertIn("Body", mime.get_body(("html",)).get_content())
+        [part] = [p for p in mime.iter_parts() if p.get_content_type() == "image/png"]
+        self.assertEqual(part["Content-ID"], "<return-evidence@kbc-library>")
+        self.assertEqual(part.get_content_disposition(), "inline")
+        self.assertEqual(part.get_content(), b"PNG synthetic")
+
+    def test_return_pdf_is_a_regular_attachment(self):
+        calls, transport = self.fake()
+        evidence = ("proof.pdf", "application", "pdf", b"%PDF-1.4")
+        with patch("library.gmail_client.return_evidence_attachment", return_value=evidence):
+            GmailClient(transport).send(self.message(), "Synthetic", "<p>Body</p>")
+        mime = BytesParser(policy=policy.default).parsebytes(calls[-1].data)
+        [part] = list(mime.iter_attachments())
+        self.assertEqual((part.get_filename(), part.get_content_type()), ("proof.pdf", "application/pdf"))
+
+    def test_missing_return_evidence_still_sends_the_email(self):
+        calls, transport = self.fake()
+        with patch("library.gmail_client.return_evidence_attachment", return_value=None):
+            result = GmailClient(transport).send(self.message(), "Synthetic", "<p>Body</p>")
+        self.assertEqual(result.outcome, "accepted")
+        self.assertEqual(calls[-1].full_url, "https://gmail.googleapis.com/gmail/v1/users/google-account%40example.test/messages/send")
+        self.assertEqual(list(self.mime(calls[-1]).iter_attachments()), [])
+
     @override_settings(LIBRARY_GMAIL_REPLY_TO="approved-replies@example.test")
     def test_explicit_reply_to_does_not_change_recipient(self):
         calls, transport = self.fake()
